@@ -1,0 +1,75 @@
+name: Android build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Vérifications (TypeScript, ESLint, tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: TypeScript
+        run: npm run typecheck
+      - name: ESLint
+        run: npm run lint
+      - name: Tests
+        run: npm test
+
+  build:
+    name: Compilation APK (EAS Build)
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+
+      - name: Vérifier le secret EAS_TOKEN
+        env:
+          EAS_TOKEN: ${{ secrets.EAS_TOKEN }}
+        run: |
+          if [ -z "$EAS_TOKEN" ]; then
+            echo "::error::Le secret GitHub EAS_TOKEN est absent (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EAS_TOKEN }}
+
+      - name: Compiler l'APK (profil preview)
+        run: eas build --platform android --profile preview --non-interactive --wait --json > build-result.json
+
+      - name: Récupérer le lien de téléchargement et l'APK
+        run: |
+          URL=$(node -e "const r=JSON.parse(require('fs').readFileSync('build-result.json','utf8'));const b=Array.isArray(r)?r[0]:r;if(!b||b.status!=='FINISHED'||!b.artifacts||!b.artifacts.buildUrl){console.error('Build EAS non terminé :',JSON.stringify(b));process.exit(1)}console.log(b.artifacts.buildUrl)")
+          echo "Lien APK : $URL"
+          {
+            echo "## APK CotisPro"
+            echo ""
+            echo "Télécharger : $URL"
+          } >> "$GITHUB_STEP_SUMMARY"
+          curl -fL "$URL" -o CotisPro.apk
+
+      - name: Publier l'APK comme artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CotisPro-apk
+          path: CotisPro.apk
+          if-no-files-found: error
